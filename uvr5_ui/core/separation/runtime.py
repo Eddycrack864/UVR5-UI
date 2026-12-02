@@ -83,6 +83,9 @@ def _separator_class():
     # Imported lazily: audio_separator pulls in torch/onnxruntime at import time.
     from audio_separator.separator import Separator
 
+    from uvr5_ui.core.separation import soundfile_writer
+
+    soundfile_writer.install()
     return Separator
 
 

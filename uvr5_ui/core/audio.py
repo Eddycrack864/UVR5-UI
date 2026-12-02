@@ -72,6 +72,20 @@ def audio_subtype(path: Path) -> str | None:
         return None
 
 
+def can_write_subtype(fmt: str, subtype: str | None) -> bool:
+    """Whether ``write_audio`` keeps ``subtype`` for ``fmt`` (an extension such as ``wav``).
+
+    Only PCM/float subtypes: ``sf.check_format`` also accepts subtypes libsndfile
+    can read but not write in that container, such as ``MPEG_LAYER_III`` in a WAV.
+    """
+    container = SOUNDFILE_FORMATS.get(fmt)
+    if not container or not subtype or not subtype.startswith(("PCM_", "FLOAT", "DOUBLE")):
+        return False
+    import soundfile as sf
+
+    return sf.check_format(container, subtype)
+
+
 def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | None = None) -> Path:
     """Write ``wave`` ``(channels, samples)`` in the format given by ``path``'s extension.
 
@@ -89,7 +103,7 @@ def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | N
             import soundfile as sf
 
             container = SOUNDFILE_FORMATS[fmt]
-            if subtype is not None and not sf.check_format(container, subtype):
+            if not can_write_subtype(fmt, subtype):
                 subtype = None
             with sf.SoundFile(str(tmp), "w", sample_rate, data.shape[1], subtype, format=container) as out:
                 for start in range(0, len(data), WRITE_BLOCK_FRAMES):

@@ -297,3 +297,74 @@ def test_runtime_options_name_template():
     invalid = RuntimeOptions.from_config(FakeConfig({"output.name_template": "{input}"}))
     assert invalid.name_template == DEFAULT_NAME_TEMPLATE
     assert "name_template" not in RuntimeOptions().separator_kwargs()
+
+
+def test_soundfile_writer_matches_the_reviewed_audio_separator():
+    pytest.importorskip("audio_separator")
+    from uvr5_ui.core.separation import soundfile_writer
+
+    for name, method in soundfile_writer.original_methods().items():
+        assert soundfile_writer.source_hash(method) == soundfile_writer.REVIEWED_SOURCES[name], (
+            f"audio-separator changed CommonSeparator.{name}: review the replacement in "
+            "uvr5_ui/core/separation/soundfile_writer.py and update REVIEWED_SOURCES"
+        )
+
+
+def test_soundfile_writer_install_is_idempotent():
+    pytest.importorskip("audio_separator")
+    from audio_separator.separator.common_separator import CommonSeparator
+
+    from uvr5_ui.core.separation import soundfile_writer
+
+    original = soundfile_writer.original_methods()["write_audio_soundfile"]
+    soundfile_writer.install()
+    soundfile_writer.install()
+    assert CommonSeparator.write_audio_soundfile is soundfile_writer._write_audio_soundfile
+    assert soundfile_writer.original_methods()["write_audio_soundfile"] is original
+
+
+def test_soundfile_writer_output_subtype():
+    from uvr5_ui.core.separation.soundfile_writer import output_subtype
+
+    assert output_subtype("a.wav", "PCM_24", 24) == "PCM_24"
+    assert output_subtype("a.wav", "MPEG_LAYER_III", 16) == "PCM_16"  # MP3 input
+    assert output_subtype("a.flac", "FLOAT", 32) is None  # FLAC has no float or 32-bit PCM
+    assert output_subtype("a.ogg", "PCM_16", 16) is None
+    assert output_subtype("a.mp3", "PCM_16", 16) is None
+
+
+def test_can_write_subtype():
+    from uvr5_ui.core.audio import can_write_subtype
+
+    assert can_write_subtype("wav", "PCM_24") and can_write_subtype("aiff", "FLOAT")
+    assert not can_write_subtype("wav", "MPEG_LAYER_III")  # check_format accepts it, writing fails
+    assert not can_write_subtype("flac", "FLOAT")
+    assert not can_write_subtype("mp3", "PCM_16") and not can_write_subtype("wav", None)
+
+
+@pytest.mark.parametrize("fmt", ["wav", "flac", "aiff", "ogg", "mp3", "opus", "m4a", "ac3"])
+@pytest.mark.parametrize("input_subtype", ["PCM_24", "MPEG_LAYER_III"])
+def test_soundfile_writer_writes_every_format(tmp_path, fmt, input_subtype):
+    # audio-separator's own soundfile writer fails for all of these but WAV/AIFF of a PCM input
+    pytest.importorskip("audio_separator")
+    import logging
+    import shutil
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from uvr5_ui.core.audio import PYDUB_FORMATS, load_audio
+    from uvr5_ui.core.separation.soundfile_writer import _write_audio_soundfile
+
+    if fmt in PYDUB_FORMATS and not shutil.which("ffmpeg"):
+        return  # pydub needs FFmpeg, which the Windows runners don't have
+    separator = SimpleNamespace(
+        logger=logging.getLogger("test"), normalization_threshold=0.9, amplification_threshold=0.0,
+        output_dir=str(tmp_path / "out"), sample_rate=44100, input_subtype=input_subtype, input_bit_depth=16,
+    )
+    stem = np.stack([np.linspace(-1.5, 1.5, 4410), np.zeros(4410)], axis=1).astype(np.float32)
+    _write_audio_soundfile(separator, f"a_(Vocals).{fmt}", stem)
+    _write_audio_soundfile(separator, f"mono_(Vocals).{fmt}", stem[:, 0])
+    assert load_audio(tmp_path / "out" / f"a_(Vocals).{fmt}", 44100).shape[0] == 2
+    assert load_audio(tmp_path / "out" / f"mono_(Vocals).{fmt}", 44100).shape[0] == 1
+    assert sorted(p.name for p in (tmp_path / "out").iterdir() if ".part" in p.name) == []

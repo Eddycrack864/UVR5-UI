@@ -13,6 +13,11 @@ AUDIO_EXTENSIONS = tuple(f".{ext}" for ext in OUTPUT_FORMATS)
 SOUNDFILE_FORMATS = {"wav": "WAV", "flac": "FLAC", "ogg": "OGG", "aiff": "AIFF"}
 PYDUB_FORMATS = {"mp3": "mp3", "m4a": "mp4", "opus": "opus", "ac3": "ac3"}
 
+# write_audio converts and writes this many frames at a time. One soundfile
+# write of ~30 s of stereo or more overflows the stack in libsndfile's Vorbis
+# encoder (libsndfile 1.2.2 on Windows), which kills the process without a traceback.
+WRITE_BLOCK_FRAMES = 65536
+
 # audio-separator names outputs "<input>_(<Stem>)_<model>.<ext>"
 _STEM_RE = re.compile(r"_\(([^()]+)\)")
 
@@ -67,6 +72,20 @@ def audio_subtype(path: Path) -> str | None:
         return None
 
 
+def can_write_subtype(fmt: str, subtype: str | None) -> bool:
+    """Whether ``write_audio`` keeps ``subtype`` for ``fmt`` (an extension such as ``wav``).
+
+    Only PCM/float subtypes: ``sf.check_format`` also accepts subtypes libsndfile
+    can read but not write in that container, such as ``MPEG_LAYER_III`` in a WAV.
+    """
+    container = SOUNDFILE_FORMATS.get(fmt)
+    if not container or not subtype or not subtype.startswith(("PCM_", "FLOAT", "DOUBLE")):
+        return False
+    import soundfile as sf
+
+    return sf.check_format(container, subtype)
+
+
 def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | None = None) -> Path:
     """Write ``wave`` ``(channels, samples)`` in the format given by ``path``'s extension.
 
@@ -84,10 +103,11 @@ def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | N
             import soundfile as sf
 
             container = SOUNDFILE_FORMATS[fmt]
-            if subtype is not None and not sf.check_format(container, subtype):
+            if not can_write_subtype(fmt, subtype):
                 subtype = None
-            data = np.ascontiguousarray(data, dtype=np.float32)
-            sf.write(str(tmp), data, sample_rate, format=container, subtype=subtype)
+            with sf.SoundFile(str(tmp), "w", sample_rate, data.shape[1], subtype, format=container) as out:
+                for start in range(0, len(data), WRITE_BLOCK_FRAMES):
+                    out.write(np.ascontiguousarray(data[start : start + WRITE_BLOCK_FRAMES], dtype=np.float32))
         elif fmt in PYDUB_FORMATS:
             import mmap
             from contextlib import nullcontext
@@ -96,9 +116,8 @@ def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | N
             from pydub import AudioSegment
 
             with TemporaryFile() as pcm:
-                block_frames = 65536
-                for start in range(0, len(data), block_frames):
-                    block = data[start : start + block_frames].astype(np.float32, order="C")
+                for start in range(0, len(data), WRITE_BLOCK_FRAMES):
+                    block = data[start : start + WRITE_BLOCK_FRAMES].astype(np.float32, order="C")
                     np.clip(block, -1.0, 1.0, out=block)
                     block *= 32767
                     pcm.write(block.astype(np.int16))

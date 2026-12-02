@@ -76,7 +76,7 @@ def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | N
     """
     path = Path(path)
     fmt = path.suffix.lower().lstrip(".")
-    data = np.ascontiguousarray(np.asarray(wave, dtype=np.float32).T)
+    data = np.asarray(wave).T
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.stem}.part{path.suffix}")
     try:
@@ -86,13 +86,28 @@ def write_audio(path: Path, wave: np.ndarray, sample_rate: int, subtype: str | N
             container = SOUNDFILE_FORMATS[fmt]
             if subtype is not None and not sf.check_format(container, subtype):
                 subtype = None
+            data = np.ascontiguousarray(data, dtype=np.float32)
             sf.write(str(tmp), data, sample_rate, format=container, subtype=subtype)
         elif fmt in PYDUB_FORMATS:
+            import mmap
+            from contextlib import nullcontext
+            from tempfile import TemporaryFile
+
             from pydub import AudioSegment
 
-            pcm = (np.clip(data, -1.0, 1.0) * 32767).astype(np.int16)
-            segment = AudioSegment(pcm.tobytes(), frame_rate=sample_rate, sample_width=2, channels=pcm.shape[1])
-            segment.export(str(tmp), format=PYDUB_FORMATS[fmt], bitrate="320k" if fmt == "mp3" else None)
+            with TemporaryFile() as pcm:
+                block_frames = 65536
+                for start in range(0, len(data), block_frames):
+                    block = data[start : start + block_frames].astype(np.float32, order="C")
+                    np.clip(block, -1.0, 1.0, out=block)
+                    block *= 32767
+                    pcm.write(block.astype(np.int16))
+                pcm.flush()
+                # mmap requires a nonempty file. Empty stems already fit in memory.
+                samples = mmap.mmap(pcm.fileno(), 0, access=mmap.ACCESS_READ) if pcm.tell() else nullcontext(b"")
+                with samples as raw:
+                    segment = AudioSegment(raw, frame_rate=sample_rate, sample_width=2, channels=data.shape[1])
+                    segment.export(str(tmp), format=PYDUB_FORMATS[fmt], bitrate="320k" if fmt == "mp3" else None)
         else:
             raise ValueError(f"Unsupported output format: {fmt}")
         os.replace(tmp, path)

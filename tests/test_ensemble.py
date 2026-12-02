@@ -7,6 +7,7 @@ import pytest
 
 sf = pytest.importorskip("soundfile")
 
+from uvr5_ui.core import audio  # noqa: E402
 from uvr5_ui.core.audio import load_audio, normalize_peak, write_audio  # noqa: E402
 from uvr5_ui.core.errors import SeparationError  # noqa: E402
 from uvr5_ui.core.models.catalog import Model, ModelCatalog  # noqa: E402
@@ -222,6 +223,19 @@ def test_write_audio_formats(tmp_path):
     with pytest.raises(ValueError):
         write_audio(tmp_path / "x.xyz", wave, SR)
     assert sorted(p.name for p in tmp_path.iterdir() if ".part" in p.name) == []
+
+
+@pytest.mark.parametrize("fmt", ["ogg", "flac", "wav"])
+def test_write_audio_soundfile_writes_in_blocks(tmp_path, monkeypatch, fmt):
+    # One big Vorbis write overflows libsndfile's stack and kills the process
+    frames = 2 * audio.WRITE_BLOCK_FRAMES + 123
+    wave = np.stack([np.linspace(-0.5, 0.5, frames), np.zeros(frames)]).astype(np.float32)
+    sizes = []
+    write = sf.SoundFile.write
+    monkeypatch.setattr(sf.SoundFile, "write", lambda self, data: (sizes.append(len(data)), write(self, data))[1])
+    write_audio(tmp_path / f"x.{fmt}", wave, SR)
+    assert sizes == [audio.WRITE_BLOCK_FRAMES, audio.WRITE_BLOCK_FRAMES, 123]
+    assert sf.info(str(tmp_path / f"x.{fmt}")).frames == frames
 
 
 def test_normalize_peak():
